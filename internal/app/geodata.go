@@ -11,20 +11,19 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
-
-	"go.yaml.in/yaml/v3"
 
 	"mihomoctl/internal/i18n"
 	"mihomoctl/internal/platform"
 )
 
 const (
-	geoIPSample = 64 << 10
-	geoIPLimit  = 64 << 20
+	geoSampleBytes = 64 << 10
+	geoFileLimit   = 64 << 20
 )
 
-// FetchGeoIP is also used by package scripts before any controller state exists.
+// FetchGeoIP prepares both GeoIP formats and GeoSite, even before init.
 func (a *App) FetchGeoIP(ctx context.Context) error {
 	if !a.isRoot() {
 		return a.runElevated(ctx, []string{"config", "fetch-geoip", "--output", "json"}, "")
@@ -39,60 +38,24 @@ func (a *App) FetchGeoIP(ctx context.Context) error {
 			return loadErr
 		}
 		if state != nil {
-			return ensureGeoIP(ctx, state.Installation)
+			return ensureGeoData(ctx, state.Installation)
 		}
 		installation, _ := platform.NewDiscoverer(a.runner).Discover(ctx)
 		if installation.ConfigDir == "" && installation.ConfigPath == "" {
 			installation.ConfigDir = a.bootstrap.home
 		}
-		return ensureGeoIP(ctx, installation)
+		return ensureGeoData(ctx, installation)
 	})
 }
 
-func ensureGeoIP(ctx context.Context, installation platform.Installation) error {
-	dir, config := installation.ConfigDir, installation.ConfigPath
-	if dir == "" && config != "" {
-		dir = filepath.Dir(config)
-	}
-	if config == "" {
-		config = filepath.Join(dir, "config.yaml")
+func ensureGeoData(ctx context.Context, installation platform.Installation) error {
+	dir := installation.ConfigDir
+	if dir == "" && installation.ConfigPath != "" {
+		dir = filepath.Dir(installation.ConfigPath)
 	}
 	if os.Geteuid() == 0 {
 		if err := platform.EnsureRootManagedDirectory(dir); err != nil {
 			return err
-		}
-	}
-	// Match Mihomo's case-insensitive lookup, including older MMDB names.
-	asset, filename := "geoip.dat", "GeoIP.dat"
-	raw, err := platform.ReadManagedConfig(config, platform.MaxManagedConfigBytes)
-	if err == nil {
-		var settings struct {
-			GeodataMode bool `yaml:"geodata-mode"`
-		}
-		if err := yaml.Unmarshal(raw, &settings); err != nil {
-			return i18n.Errorf("无法读取 Mihomo 配置中的 geodata-mode")
-		}
-		if !settings.GeodataMode {
-			asset, filename = "country.mmdb", "Country.mmdb"
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	for _, entry := range entries {
-		name := strings.ToLower(entry.Name())
-		if name == asset || (asset == "country.mmdb" && (name == "geoip.db" || name == "geoip.metadb")) {
-			info, err := entry.Info()
-			if err != nil {
-				return err
-			}
-			if !info.Mode().IsRegular() || info.Size() == 0 {
-				return i18n.Errorf("已有 GeoIP 数据库不是非空普通文件: %s", entry.Name())
-			}
-			return nil
 		}
 	}
 	mirrors := []string{
@@ -107,10 +70,58 @@ func ensureGeoIP(ctx context.Context, installation platform.Installation) error 
 		}
 		return nil
 	}}
-	return downloadGeoIP(ctx, client, mirrors, asset, filepath.Join(dir, filename))
+	return ensureGeoFiles(ctx, client, mirrors, dir)
 }
 
-func downloadGeoIP(ctx context.Context, client *http.Client, mirrors []string, asset, path string) error {
+// Profiles can change geodata-mode. Prepare both formats and GeoSite without
+// reading or modifying the active configuration. Each missing file gets its
+// own mirror ranking, so one failed download doesn't cancel the others.
+func ensureGeoFiles(ctx context.Context, client *http.Client, mirrors []string, dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	names := [...]string{"Country.mmdb", "GeoIP.dat", "GeoSite.dat"}
+	var failures [len(names)]error
+	var downloads sync.WaitGroup
+	for i, name := range names {
+		exists, err := hasGeoFile(entries, name)
+		if err != nil {
+			failures[i] = i18n.Errorf("%s: %w", name, err)
+			continue
+		}
+		if exists {
+			continue
+		}
+		downloads.Go(func() {
+			if err := downloadGeoFile(ctx, client, mirrors, strings.ToLower(name), filepath.Join(dir, name)); err != nil {
+				failures[i] = i18n.Errorf("%s: %w", name, err)
+			}
+		})
+	}
+	downloads.Wait()
+	return errors.Join(failures[:]...)
+}
+
+// Mihomo also recognizes lower-case filenames on Linux.
+func hasGeoFile(entries []os.DirEntry, name string) (bool, error) {
+	for _, entry := range entries {
+		if !strings.EqualFold(entry.Name(), name) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return false, err
+		}
+		if !info.Mode().IsRegular() || info.Size() == 0 {
+			return false, i18n.Errorf("已有数据库必须是非空普通文件")
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+func downloadGeoFile(ctx context.Context, client *http.Client, mirrors []string, asset, path string) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	type probe struct {
@@ -125,8 +136,8 @@ func downloadGeoIP(ctx context.Context, client *http.Client, mirrors []string, a
 			defer cancel()
 			url := mirror + "/" + asset
 			start := time.Now()
-			err := readGeoIP(ctx, client, url, true, func(r io.Reader) error {
-				_, err := io.CopyN(io.Discard, r, geoIPSample)
+			err := readGeoFile(ctx, client, url, true, func(r io.Reader) error {
+				_, err := io.CopyN(io.Discard, r, geoSampleBytes)
 				return err
 			})
 			results <- probe{url, time.Since(start), err}
@@ -145,7 +156,7 @@ func downloadGeoIP(ctx context.Context, client *http.Client, mirrors []string, a
 			return err
 		}
 		attempt, stop := context.WithTimeout(ctx, 25*time.Second)
-		err := fetchGeoIPFile(attempt, client, result.url, asset, path)
+		err := fetchGeoFile(attempt, client, result.url, asset, path)
 		stop()
 		if err == nil {
 			return nil
@@ -159,21 +170,21 @@ func downloadGeoIP(ctx context.Context, client *http.Client, mirrors []string, a
 		return err
 	}
 	if len(failures) == 0 {
-		return i18n.Errorf("GeoIP 镜像测速全部失败")
+		return i18n.Errorf("镜像测速全部失败")
 	}
-	return i18n.Errorf("GeoIP 镜像下载或校验失败: %w", errors.Join(failures...))
+	return i18n.Errorf("镜像下载或校验失败: %w", errors.Join(failures...))
 }
 
-func fetchGeoIPFile(ctx context.Context, client *http.Client, url, asset, path string) error {
+func fetchGeoFile(ctx context.Context, client *http.Client, url, asset, path string) error {
 	var expected string
-	err := readGeoIP(ctx, client, url+".sha256sum", false, func(r io.Reader) error {
+	err := readGeoFile(ctx, client, url+".sha256sum", false, func(r io.Reader) error {
 		raw, err := io.ReadAll(io.LimitReader(r, 513))
 		if err != nil {
 			return err
 		}
 		fields := strings.Fields(string(raw))
 		if len(raw) > 512 || len(fields) != 2 || len(fields[0]) != 64 || fields[1] != asset {
-			return errors.New("invalid GeoIP checksum file")
+			return errors.New("invalid geodata checksum file")
 		}
 		expected = fields[0]
 		return nil
@@ -181,28 +192,28 @@ func fetchGeoIPFile(ctx context.Context, client *http.Client, url, asset, path s
 	if err != nil {
 		return err
 	}
-	return readGeoIP(ctx, client, url, false, func(r io.Reader) error {
+	return readGeoFile(ctx, client, url, false, func(r io.Reader) error {
 		return createManagedFile(path, 0o644, nil, func(w io.Writer) error {
 			hash := sha256.New()
-			n, err := io.Copy(io.MultiWriter(w, hash), io.LimitReader(r, geoIPLimit+1))
+			n, err := io.Copy(io.MultiWriter(w, hash), io.LimitReader(r, geoFileLimit+1))
 			if err != nil {
 				return err
 			}
-			if n < geoIPSample || n > geoIPLimit || !strings.EqualFold(fmt.Sprintf("%x", hash.Sum(nil)), expected) {
-				return errors.New("invalid GeoIP size or SHA-256")
+			if n < geoSampleBytes || n > geoFileLimit || !strings.EqualFold(fmt.Sprintf("%x", hash.Sum(nil)), expected) {
+				return errors.New("invalid geodata size or SHA-256")
 			}
 			return nil
 		})
 	})
 }
 
-func readGeoIP(ctx context.Context, client *http.Client, url string, sample bool, read func(io.Reader) error) error {
+func readGeoFile(ctx context.Context, client *http.Client, url string, sample bool, read func(io.Reader) error) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
 	if sample {
-		req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", geoIPSample-1))
+		req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", geoSampleBytes-1))
 	}
 	resp, err := client.Do(req)
 	if err != nil {

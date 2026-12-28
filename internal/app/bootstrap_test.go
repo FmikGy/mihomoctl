@@ -102,8 +102,10 @@ func writeTestBundle(t *testing.T, paths bootstrapPaths) {
 	if err := os.WriteFile(filepath.Join(paths.bundle, "mihomo.gz"), gz.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(paths.home, "geoip.dat"), []byte("cached"), 0o644); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"Country.mmdb", "geoip.dat", "GeoSite.dat"} {
+		if err := os.WriteFile(filepath.Join(paths.home, name), []byte("cached"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -195,6 +197,8 @@ func TestBootstrapReusesInstalledCoreAndKeepsExistingConfig(t *testing.T) {
 		p.binary:                              "existing core",
 		filepath.Join(p.home, "config.yaml"):  "mode: direct\nmixed-port: 8901\n",
 		filepath.Join(p.home, "Country.mmdb"): "installed",
+		filepath.Join(p.home, "GeoIP.dat"):    "installed",
+		filepath.Join(p.home, "GeoSite.dat"):  "installed",
 	} {
 		if err := os.WriteFile(path, []byte(data), 0o700); err != nil {
 			t.Fatal(err)
@@ -227,16 +231,36 @@ func TestBundledMihomoIntegration(t *testing.T) {
 	if err := a.FetchGeoIP(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	for _, name := range []string{"Country.mmdb", "GeoIP.dat", "GeoSite.dat"} {
+		info, err := os.Stat(filepath.Join(a.bootstrap.home, name))
+		if err != nil || info.Size() < geoSampleBytes {
+			t.Fatalf("missing or truncated %s: %v", name, err)
+		}
+		t.Logf("%s: %d bytes", name, info.Size())
+	}
 	if err := initWithoutHostCore(t, a); err != nil {
 		t.Fatal(err)
 	}
 	config := filepath.Join(a.bootstrap.home, "validate.yaml")
-	if err := os.WriteFile(config, []byte("geodata-mode: true\nrules:\n  - GEOIP,CN,DIRECT\n  - MATCH,DIRECT\n"), 0o600); err != nil {
-		t.Fatal(err)
+	// Disable remote fallback to verify that the downloaded files work locally.
+	for _, mode := range []bool{true, false} {
+		raw := fmt.Sprintf(`geodata-mode: %t
+geox-url:
+  mmdb: http://127.0.0.1:1/country.mmdb
+  geoip: http://127.0.0.1:1/geoip.dat
+  geosite: http://127.0.0.1:1/geosite.dat
+rules:
+  - GEOSITE,CN,DIRECT
+  - GEOIP,CN,DIRECT
+  - MATCH,DIRECT
+`, mode)
+		if err := os.WriteFile(config, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		result, err := runner.Run(t.Context(), a.bootstrap.binary, "-t", "-d", a.bootstrap.home, "-f", config)
+		if err != nil {
+			t.Fatalf("mihomo -t (geodata-mode=%t): %v\n%s\n%s", mode, err, result.Stdout, result.Stderr)
+		}
+		t.Logf("geodata-mode=%t: %s", mode, result.Stdout)
 	}
-	result, err := runner.Run(t.Context(), a.bootstrap.binary, "-t", "-d", a.bootstrap.home, "-f", config)
-	if err != nil {
-		t.Fatalf("mihomo -t: %v\n%s\n%s", err, result.Stdout, result.Stderr)
-	}
-	t.Logf("Mihomo validation: %s", result.Stdout)
 }

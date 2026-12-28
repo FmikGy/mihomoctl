@@ -564,13 +564,13 @@ func (a *application) configCommand() *cobra.Command {
 	})
 	cmd.AddCommand(&cobra.Command{
 		Use:   "fetch-geoip",
-		Short: "自动测速并下载缺失的 GeoIP 数据库",
+		Short: "自动测速并补齐 Country.mmdb、GeoIP.dat 和 GeoSite.dat",
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := a.backend.FetchGeoIP(cmd.Context()); err != nil {
 				return err
 			}
-			return a.writeResult(map[string]any{"available": true}, "GeoIP 数据库已就绪")
+			return a.writeResult(map[string]any{"available": true}, "Country.mmdb、GeoIP.dat 和 GeoSite.dat 已就绪")
 		},
 	})
 	cmd.AddCommand(&cobra.Command{

@@ -18,8 +18,8 @@ import (
 	"mihomoctl/internal/platform"
 )
 
-func TestGeoIPRanksSamplesAndFallsBackOnCorruption(t *testing.T) {
-	valid := bytes.Repeat([]byte("ab"), geoIPSample)
+func TestGeoDataRanksSamplesAndFallsBackOnCorruption(t *testing.T) {
+	valid := bytes.Repeat([]byte("ab"), geoSampleBytes)
 	var mu sync.Mutex
 	var downloads []string
 	// Block each sample until all three arrive to check concurrent probing.
@@ -52,7 +52,7 @@ func TestGeoIPRanksSamplesAndFallsBackOnCorruption(t *testing.T) {
 				_, _ = w.Write(valid)
 			default:
 				w.WriteHeader(http.StatusPartialContent)
-				_, _ = w.Write(valid[:geoIPSample])
+				_, _ = w.Write(valid[:geoSampleBytes])
 			}
 			return
 		}
@@ -72,7 +72,7 @@ func TestGeoIPRanksSamplesAndFallsBackOnCorruption(t *testing.T) {
 	defer s.Close()
 	path := filepath.Join(t.TempDir(), "GeoIP.dat")
 	mirrors := []string{s.URL + "/slow", s.URL + "/unavailable", s.URL + "/fast"}
-	if err := downloadGeoIP(t.Context(), s.Client(), mirrors, "geoip.dat", path); err != nil {
+	if err := downloadGeoFile(t.Context(), s.Client(), mirrors, "geoip.dat", path); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, valid) {
@@ -85,14 +85,14 @@ func TestGeoIPRanksSamplesAndFallsBackOnCorruption(t *testing.T) {
 	}
 }
 
-func TestGeoIPDownloadFailureLeavesNoPartialFiles(t *testing.T) {
+func TestGeoDataDownloadFailureLeavesNoPartialFiles(t *testing.T) {
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, ".sha256sum") {
 			fmt.Fprintf(w, "%x  country.mmdb\n", sha256.Sum256([]byte("truncated")))
 			return
 		}
 		if r.Header.Get("Range") != "" {
-			_, _ = w.Write(make([]byte, geoIPSample))
+			_, _ = w.Write(make([]byte, geoSampleBytes))
 			return
 		}
 		_, _ = w.Write([]byte("truncated"))
@@ -101,7 +101,7 @@ func TestGeoIPDownloadFailureLeavesNoPartialFiles(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "Country.mmdb")
 	download := func(ctx context.Context) error {
-		return downloadGeoIP(ctx, s.Client(), []string{s.URL}, "country.mmdb", path)
+		return downloadGeoFile(ctx, s.Client(), []string{s.URL}, "country.mmdb", path)
 	}
 	if err := download(t.Context()); err == nil {
 		t.Fatal("accepted truncated database")
@@ -116,23 +116,21 @@ func TestGeoIPDownloadFailureLeavesNoPartialFiles(t *testing.T) {
 	}
 }
 
-func TestGeoIPRespectsCachedDatabasesAndRejectsSymlinks(t *testing.T) {
-	for _, name := range []string{"country.MMDB", "geoip.metadb", "geoip.db", "geoip.dat"} {
+func TestGeoDataRespectsCachedDatabasesAndRejectsSymlinks(t *testing.T) {
+	cached := []string{"country.MMDB", "geoip.dat", "geosite.dat"}
+	for _, name := range cached {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, name)
-			if name != "geoip.dat" {
-				if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("geodata-mode: false\n"), 0o600); err != nil {
+			for _, file := range cached {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte("already installed"), 0o644); err != nil {
 					t.Fatal(err)
 				}
-			}
-			if err := os.WriteFile(path, []byte("already installed"), 0o644); err != nil {
-				t.Fatal(err)
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel() // Any attempt to use the network will fail.
 			inst := platform.Installation{ConfigDir: dir}
-			if err := ensureGeoIP(ctx, inst); err != nil {
+			if err := ensureGeoData(ctx, inst); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Rename(path, path+".old"); err != nil {
@@ -141,9 +139,72 @@ func TestGeoIPRespectsCachedDatabasesAndRejectsSymlinks(t *testing.T) {
 			if err := os.Symlink(path+".old", path); err != nil {
 				t.Fatal(err)
 			}
-			if err := ensureGeoIP(ctx, inst); err == nil || errors.Is(err, context.Canceled) {
+			if err := ensureGeoData(ctx, inst); err == nil || errors.Is(err, context.Canceled) {
 				t.Fatalf("unexpected symlink result: %v", err)
 			}
 		})
+	}
+}
+
+func TestGeoDataDownloadsAllThreeAndRetriesOnlyMissingFile(t *testing.T) {
+	dir := t.TempDir()
+	// Other MMDB formats must not suppress the requested Country.mmdb.
+	if err := os.WriteFile(filepath.Join(dir, "geoip.metadb"), []byte("legacy"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{
+		"country.mmdb": bytes.Repeat([]byte("a"), geoSampleBytes),
+		"geoip.dat":    bytes.Repeat([]byte("b"), geoSampleBytes),
+		"geosite.dat":  bytes.Repeat([]byte("c"), geoSampleBytes),
+	}
+	var mu sync.Mutex
+	probes := map[string]int{}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asset := strings.TrimSuffix(filepath.Base(r.URL.Path), ".sha256sum")
+		data, ok := files[asset]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, ".sha256sum") {
+			fmt.Fprintf(w, "%x  %s\n", sha256.Sum256(data), asset)
+			return
+		}
+		mu.Lock()
+		sample := r.Header.Get("Range") != ""
+		if sample {
+			probes[asset]++
+		}
+		fail := asset == "geosite.dat" && !sample && probes[asset] == 1
+		mu.Unlock()
+		if fail {
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write(data)
+	}))
+	defer server.Close()
+	run := func() error {
+		return ensureGeoFiles(t.Context(), server.Client(), []string{server.URL}, dir)
+	}
+	if err := run(); err == nil || !strings.Contains(err.Error(), "GeoSite.dat") {
+		t.Fatalf("expected an error identifying GeoSite.dat, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "GeoSite.dat")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed file was published: %v", err)
+	}
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Country.mmdb", "GeoIP.dat", "GeoSite.dat"} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || !bytes.Equal(data, files[strings.ToLower(name)]) {
+			t.Errorf("invalid %s content, err = %v", name, err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if probes["country.mmdb"] != 1 || probes["geoip.dat"] != 1 || probes["geosite.dat"] != 2 {
+		t.Fatalf("unexpected probe counts %v", probes)
 	}
 }

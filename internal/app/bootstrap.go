@@ -100,12 +100,12 @@ func (a *App) bootstrapInstallation(ctx context.Context, options domain.InitOpti
 		return rollback.fail(ctx, i18n.Errorf("新建的 Mihomo 服务与 systemd 加载的配置不一致"))
 	}
 
-	geoErr := ensureGeoIP(ctx, installation)
+	geoErr := ensureGeoData(ctx, installation)
 	if err := a.initializeInstallation(ctx, options, nil, installation, true); err != nil {
 		return rollback.fail(ctx, err)
 	}
 	if geoErr != nil {
-		return operationWarningf("GeoIP 下载失败，请运行 mihomoctl config fetch-geoip 重试: %v", geoErr)
+		return operationWarningf("地理数据库未能全部就绪，请运行 mihomoctl config fetch-geoip 重试: %v", geoErr)
 	}
 	return nil
 }
@@ -148,7 +148,7 @@ func installBundledCore(paths bootstrapPaths, rollback *rollbackStack) error {
 }
 
 // Publish a fully written file without replacing an existing file or symlink.
-// Rollback is optional for reusable downloads such as GeoIP.
+// Rollback is optional for reusable downloads such as geodata.
 func createManagedFile(path string, mode os.FileMode, rollback *rollbackStack, write func(io.Writer) error) error {
 	dir := filepath.Dir(path)
 	if os.Geteuid() == 0 {

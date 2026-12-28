@@ -134,7 +134,7 @@ if ((install_units)); then
 fi
 
 if [[ -z "$destdir" ]]; then
-	"${install_prefix[@]}" "$bindir/mihomoctl" config fetch-geoip || echo "GeoIP unavailable. Retry with 'mihomoctl config fetch-geoip'." >&2
+	"${install_prefix[@]}" "$bindir/mihomoctl" config fetch-geoip || echo "Some geodata files are missing or invalid. Retry with 'mihomoctl config fetch-geoip'." >&2
 	"${install_prefix[@]}" "$bindir/mihomoctl" config sync-public-state >/dev/null 2>&1 || true
 fi
 

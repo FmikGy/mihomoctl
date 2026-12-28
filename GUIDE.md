@@ -57,13 +57,19 @@ bash scripts/install.sh
 
 tar.gz 内的脚本直接安装预编译文件，无需 Go。三种方式都把控制程序安装到 `/usr/bin/mihomoctl`，内核压缩包和版本清单保存在 `/usr/lib/mihomoctl/`。可用 `mihomoctl version` 查看前端版本，用 `cat /usr/lib/mihomoctl/mihomo.json` 查看打包的内核版本、架构、SHA-256 和源码链接。
 
-### GeoIP 自动下载
+### GeoIP 和 GeoSite 自动下载
 
-安装脚本在目标机上调用 `mihomoctl config fetch-geoip`。它从 [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) 的 GitHub Releases、GitHub Raw、jsDelivr 和 Fastly jsDelivr 并发读取 64 KiB 样本，按耗时从短到长尝试下载。每次探测限时 5 秒，下载流程总时限为 1 分钟。文件通过同一来源的 `.sha256sum` 校验后才会写入正式路径。下载或校验失败会自动换源。
+安装脚本在目标机上运行 `mihomoctl config fetch-geoip`。无论当前配置是否启用 `geodata-mode`，都会准备下列三个文件，方便切换配置。已有安装使用记录或探测到的 Mihomo 数据目录。
 
-- 新机器使用 `/etc/mihomo/GeoIP.dat`，与本项目生成的订阅配置一致。
-- 已有安装优先使用记录或探测到的 Mihomo 数据目录。已有配置未启用 `geodata-mode` 时下载 `Country.mmdb`，也识别已存在的 `geoip.db` 或 `geoip.metadb`。
-- 已有的非空数据库会保留。首次创建服务时会再次检查数据库。离线安装可以继续，恢复网络后用下面的命令补齐缺失文件。需要 GeoSite 或 ASN 的配置仍由 Mihomo 按需处理。
+| 新机器上的路径 | 用途 |
+| --- | --- |
+| `/etc/mihomo/Country.mmdb` | MMDB 模式下的 GEOIP 规则 |
+| `/etc/mihomo/GeoIP.dat` | 启用 `geodata-mode` 时的 GEOIP 规则 |
+| `/etc/mihomo/GeoSite.dat` | GEOSITE 域名规则 |
+
+每个缺失的文件都会单独从 [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) 的 GitHub Releases、GitHub Raw、jsDelivr 和 Fastly jsDelivr 并发读取 64 KiB 样本，按耗时从短到长尝试下载。每次探测限时 5 秒，三个文件并行下载，每个文件的下载流程限时 1 分钟。文件通过同一来源的 `.sha256sum` 校验后才会写入正式路径。下载或校验失败会自动换源。
+
+已有的非空普通文件会保留，文件名匹配忽略大小写。`geoip.db` 和 `geoip.metadb` 会保留，也会另外准备 `Country.mmdb`。首次创建服务时会再次检查三份文件。如果某个文件下载失败，其他文件可以继续下载，安装仍会完成。恢复网络后运行以下命令即可补齐缺失文件。
 
 ```bash
 mihomoctl config fetch-geoip
@@ -337,7 +343,7 @@ sudo rmdir /usr/share/doc/mihomoctl 2>/dev/null || true
 sudo systemctl daemon-reload
 ```
 
-卸载 mihomoctl 会保留独立运行的 Mihomo 内核、`mihomo.service` 和 GeoIP 数据库。使用 `--prefix /usr/local` 安装源码时，将上述 `/usr` 替换为 `/usr/local`。卸载默认保留 `/etc/mihomoctl`、`/var/lib/mihomoctl`、用户 client 文件和 Mihomo 配置；确认 Mihomo 已能独立运行且备份不再需要后，再手动清理这些数据。删除数据不可恢复。
+卸载 mihomoctl 会保留独立运行的 Mihomo 内核、`mihomo.service` 和三份地理数据库。使用 `--prefix /usr/local` 安装源码时，将上述 `/usr` 替换为 `/usr/local`。卸载默认保留 `/etc/mihomoctl`、`/var/lib/mihomoctl`、用户 client 文件和 Mihomo 配置；确认 Mihomo 已能独立运行且备份不再需要后，再手动清理这些数据。删除数据不可恢复。
 
 ## 源码构建与开发
 
@@ -369,7 +375,7 @@ make snapshot
 
 在 GitHub 的 **Actions → Release → Run workflow** 中输入新的 `v主版本.次版本.补丁版本`，也可以推送对应的版本标签。常规 CI 只做测试和前端构建。Release 工作流调用 `scripts/prepare-mihomo.sh`，一次查询 [Mihomo 最新稳定版](https://github.com/MetaCubeX/mihomo/releases/latest)，为 Linux amd64 选择 v1 或 compatible 版本，为 arm64 选择标准版本。脚本校验 GitHub 发布资产提供的 SHA-256 和 gzip 完整性，缺少资产或校验失败会停止打包。
 
-`make snapshot` 同样会准备两个架构的内核，需要 Bash、curl、jq、sha256sum、gzip、GoReleaser v2 和 Syft。产物写入 `dist/`。本地可单独运行下列集成测试，它在临时目录中使用真实 GeoIP 下载和本机架构的内核校验配置，模拟 systemd 操作。
+`make snapshot` 同样会准备两个架构的内核，需要 Bash、curl、jq、sha256sum、gzip、GoReleaser v2 和 Syft。产物写入 `dist/`。本地可单独运行下列集成测试，它在临时目录中下载三份数据库，使用本机架构的内核分别验证两种 `geodata-mode` 下的 GEOIP 和 GEOSITE 规则，并模拟 systemd 操作。
 
 ```bash
 make bundle
