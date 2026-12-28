@@ -50,6 +50,7 @@ func newTransactionFixture(t *testing.T) transactionFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	writeCachedGeoData(t, configDir)
 	if err := application.Initialize(context.Background(), domain.InitOptions{}); err != nil {
 		t.Fatal(err)
 	}

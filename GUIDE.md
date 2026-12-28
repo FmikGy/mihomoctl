@@ -67,9 +67,13 @@ tar.gz 内的脚本直接安装预编译文件，无需 Go。三种方式都把�
 | `/etc/mihomo/GeoIP.dat` | 启用 `geodata-mode` 时的 GEOIP 规则 |
 | `/etc/mihomo/GeoSite.dat` | GEOSITE 域名规则 |
 
-每个缺失的文件都会单独从 [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) 的 GitHub Releases、GitHub Raw、jsDelivr 和 Fastly jsDelivr 并发读取 64 KiB 样本，按耗时从短到长尝试下载。每次探测限时 5 秒，三个文件并行下载，每个文件的下载流程限时 1 分钟。文件通过同一来源的 `.sha256sum` 校验后才会写入正式路径。下载或校验失败会自动换源。
+安装、新建服务和接管已有服务时都会检查三份文件。`init` 在调用内核校验配置前执行检查。如果服务通过 `-d` 指定数据目录，即使通过 `--config` 指定了其他位置的配置文件，也会使用该数据目录。
 
-已有的非空普通文件会保留，文件名匹配忽略大小写。`geoip.db` 和 `geoip.metadb` 会保留，也会另外准备 `Country.mmdb`。首次创建服务时会再次检查三份文件。如果某个文件下载失败，其他文件可以继续下载，安装仍会完成。恢复网络后运行以下命令即可补齐缺失文件。
+本地检查会验证 MMDB 的结构和 DAT 的规则记录。格式有效的旧版本和自定义文件会保留，无需联网。文件名匹配忽略大小写。已有的 `geoip.db` 和 `geoip.metadb` 会保留，也会另外准备 `Country.mmdb`。符号链接、非普通文件和超过 64 MiB 的文件会报错并保留原样。
+
+每个缺失、为空或格式损坏的文件都会单独从 [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) 的 GitHub Releases、GitHub Raw、jsDelivr 和 Fastly jsDelivr 并发读取 64 KiB 样本，按耗时从短到长尝试下载。每次探测限时 5 秒，三个文件并行下载，每个文件的下载流程限时 1 分钟。下载或校验失败会自动换源。新文件通过同一来源的 `.sha256sum` 和本地格式校验后，才会以原文件名原子替换损坏的文件。
+
+某个文件下载失败时，旧文件会保留，其他文件仍可下载。如果当前配置能通过内核校验，初始化会完成并提示重试。恢复网络后可运行以下命令。
 
 ```bash
 mihomoctl config fetch-geoip

@@ -143,6 +143,7 @@ func (e *OperationWarning) Localized(language i18n.Language) string {
 type App struct {
 	paths               Paths
 	bootstrap           bootstrapPaths
+	ensureGeoData       func(context.Context, platform.Installation) error
 	runner              platform.CommandRunner
 	privilegeExecutor   PrivilegeExecutor
 	euid                func() int
@@ -199,6 +200,7 @@ func New(options ...Option) (*App, error) {
 	a := &App{
 		paths:                 DefaultPaths(),
 		bootstrap:             defaultBootstrapPaths(),
+		ensureGeoData:         ensureGeoData,
 		runner:                platform.ExecRunner{},
 		privilegeExecutor:     OSPrivilegeExecutor{},
 		euid:                  os.Geteuid,

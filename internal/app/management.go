@@ -84,7 +84,6 @@ func (a *App) initializeInstallation(ctx context.Context, options domain.InitOpt
 			return pathErr
 		}
 		installation.ConfigPath = configPath
-		installation.ConfigDir = filepath.Dir(configPath)
 	}
 	if installation.ConfigPath == "" {
 		if installation.ConfigDir == "" {
@@ -151,6 +150,9 @@ func (a *App) initializeInstallation(ctx context.Context, options domain.InitOpt
 	if err != nil {
 		return a.failAndReload(ctx, rollback, err)
 	}
+	// New and existing services need the same files before mihomo -t. Use the
+	// service's -d directory even when its configuration lives elsewhere.
+	geoErr := a.ensureGeoData(ctx, installation)
 	applied, err := a.applyProfileConfig(ctx, state, config)
 	if err != nil {
 		return a.failAndReload(ctx, rollback, err)
@@ -184,6 +186,9 @@ func (a *App) initializeInstallation(ctx context.Context, options domain.InitOpt
 	a.mu.Unlock()
 	if err != nil {
 		return a.failAndReload(ctx, rollback, err)
+	}
+	if geoErr != nil {
+		return operationWarningf("地理数据库未能全部就绪，请运行 mihomoctl config fetch-geoip 重试: %v", geoErr)
 	}
 	return nil
 }

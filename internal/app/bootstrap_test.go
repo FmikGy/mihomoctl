@@ -7,6 +7,8 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,6 +23,7 @@ import (
 type bootstrapRunner struct {
 	paths          bootstrapPaths
 	reloads        int
+	validations    int
 	failValidation bool
 	realCore       bool
 }
@@ -41,6 +44,7 @@ func (r *bootstrapRunner) Run(ctx context.Context, name string, args ...string) 
 			return platform.CommandResult{Stdout: []byte(output)}, nil
 		}
 	case r.paths.binary:
+		r.validations++
 		if r.failValidation {
 			return platform.CommandResult{}, errors.New("rejected test config")
 		}
@@ -102,19 +106,23 @@ func writeTestBundle(t *testing.T, paths bootstrapPaths) {
 	if err := os.WriteFile(filepath.Join(paths.bundle, "mihomo.gz"), gz.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"Country.mmdb", "geoip.dat", "GeoSite.dat"} {
-		if err := os.WriteFile(filepath.Join(paths.home, name), []byte("cached"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeCachedGeoData(t, paths.home)
 }
 
 func TestBootstrapCreatesInactiveServiceAndValidatesInitialConfig(t *testing.T) {
 	a, runner := newBootstrapFixture(t)
 	p := a.bootstrap
 	writeTestBundle(t, p)
+	cachedPath := filepath.Join(p.home, "geoip.dat")
+	before, err := os.Stat(cachedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := initWithoutHostCore(t, a); err != nil {
 		t.Fatal(err)
+	}
+	if after, err := os.Stat(cachedPath); err != nil || !os.SameFile(before, after) {
+		t.Fatalf("existing valid GeoIP file replaced: %v", err)
 	}
 	if runner.reloads != 1 || a.state == nil || a.state.Installation.BinaryPath != p.binary {
 		t.Fatalf("reloads = %d, initialized = %t", runner.reloads, a.state != nil)
@@ -123,7 +131,6 @@ func TestBootstrapCreatesInactiveServiceAndValidatesInitialConfig(t *testing.T) 
 		p.binary:                             "fake core",
 		p.unit:                               "ExecStart=" + p.binary + " -d " + p.home,
 		filepath.Join(p.home, "config.yaml"): "external-controller: 127.0.0.1:9090",
-		filepath.Join(p.home, "geoip.dat"):   "cached",
 	} {
 		content, err := os.ReadFile(path)
 		if err != nil || !strings.Contains(string(content), marker) {
@@ -193,12 +200,10 @@ func TestBootstrapReusesInstalledCoreAndKeepsExistingConfig(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(p.binary), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	writeCachedGeoData(t, p.home)
 	for path, data := range map[string]string{
-		p.binary:                              "existing core",
-		filepath.Join(p.home, "config.yaml"):  "mode: direct\nmixed-port: 8901\n",
-		filepath.Join(p.home, "Country.mmdb"): "installed",
-		filepath.Join(p.home, "GeoIP.dat"):    "installed",
-		filepath.Join(p.home, "GeoSite.dat"):  "installed",
+		p.binary:                             "existing core",
+		filepath.Join(p.home, "config.yaml"): "mode: direct\nmixed-port: 8901\n",
 	} {
 		if err := os.WriteFile(path, []byte(data), 0o700); err != nil {
 			t.Fatal(err)
@@ -212,6 +217,94 @@ func TestBootstrapReusesInstalledCoreAndKeepsExistingConfig(t *testing.T) {
 	}
 	if a.state.Settings.MixedPort == nil || *a.state.Settings.MixedPort != 8901 || a.state.Settings.Mode != domain.ModeDirect {
 		t.Fatal("pre-existing configuration was ignored")
+	}
+}
+
+func TestInitExistingServiceRepairsGeodataBeforeValidation(t *testing.T) {
+	a, runner := newBootstrapFixture(t)
+	p := a.bootstrap
+	runner.reloads = 1 // existing service, with a separate -d directory
+	if err := os.MkdirAll(filepath.Dir(p.binary), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p.binary, []byte("existing core"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(t.TempDir(), "custom.yaml")
+	if err := os.WriteFile(config, []byte(initialConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{"country.mmdb": nil, "GeoIP.dat": {1}} {
+		if err := os.WriteFile(filepath.Join(p.home, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := testGeoFiles(t, true)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asset := strings.TrimSuffix(filepath.Base(r.URL.Path), ".sha256sum")
+		data := files[asset]
+		if strings.HasSuffix(r.URL.Path, ".sha256sum") {
+			fmt.Fprintf(w, "%x  %s\n", sha256.Sum256(data), asset)
+			return
+		}
+		_, _ = w.Write(data)
+	}))
+	defer server.Close()
+	checks := 0
+	a.ensureGeoData = func(ctx context.Context, inst platform.Installation) error {
+		checks++
+		if runner.validations != 0 || inst.ConfigDir != p.home || inst.ConfigPath != config {
+			t.Fatalf("wrong validation order or service paths: %+v", inst)
+		}
+		return ensureGeoFiles(ctx, server.Client(), []string{server.URL}, inst.ConfigDir)
+	}
+	if err := a.Initialize(t.Context(), domain.InitOptions{ConfigPath: config}); err != nil {
+		t.Fatal(err)
+	}
+	if checks != 1 || runner.validations != 1 || runner.reloads != 1 {
+		t.Fatalf("checks=%d validations=%d reloads=%d", checks, runner.validations, runner.reloads)
+	}
+	for _, name := range []string{"country.mmdb", "GeoIP.dat", "GeoSite.dat"} {
+		got, err := os.ReadFile(filepath.Join(p.home, name))
+		if err != nil || !bytes.Equal(got, files[strings.ToLower(name)]) {
+			t.Fatalf("failed to prepare %s: %v", name, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(p.home, "Country.mmdb")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("created a duplicate MMDB: %v", err)
+	}
+}
+
+func TestInitOfflineWarningKeepsServiceAndState(t *testing.T) {
+	a, runner := newBootstrapFixture(t)
+	writeTestBundle(t, a.bootstrap)
+	checks := 0
+	a.ensureGeoData = func(context.Context, platform.Installation) error {
+		checks++
+		return errors.New("GeoSite.dat: offline")
+	}
+	for _, force := range []bool{false, true} {
+		var err error
+		if force {
+			err = a.Initialize(t.Context(), domain.InitOptions{Force: true})
+		} else {
+			err = initWithoutHostCore(t, a)
+		}
+		var warning *OperationWarning
+		if !errors.As(err, &warning) || !strings.Contains(err.Error(), "config fetch-geoip") {
+			t.Fatalf("force=%v, expected retry warning, got %v", force, err)
+		}
+		if a.state == nil || runner.reloads != 1 {
+			t.Fatalf("warning rolled back initialization, force=%v", force)
+		}
+		for _, path := range []string{a.bootstrap.binary, a.bootstrap.unit, a.paths.ConfigFile} {
+			if _, err := os.Stat(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if checks != 2 {
+		t.Fatalf("expected one geodata check per initialization, got %d", checks)
 	}
 }
 

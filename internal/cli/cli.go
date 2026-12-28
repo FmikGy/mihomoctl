@@ -564,7 +564,7 @@ func (a *application) configCommand() *cobra.Command {
 	})
 	cmd.AddCommand(&cobra.Command{
 		Use:   "fetch-geoip",
-		Short: "自动测速并补齐 Country.mmdb、GeoIP.dat 和 GeoSite.dat",
+		Short: "自动测速并补齐或修复 Country.mmdb、GeoIP.dat 和 GeoSite.dat",
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := a.backend.FetchGeoIP(cmd.Context()); err != nil {

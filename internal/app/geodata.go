@@ -38,13 +38,13 @@ func (a *App) FetchGeoIP(ctx context.Context) error {
 			return loadErr
 		}
 		if state != nil {
-			return ensureGeoData(ctx, state.Installation)
+			return a.ensureGeoData(ctx, state.Installation)
 		}
 		installation, _ := platform.NewDiscoverer(a.runner).Discover(ctx)
 		if installation.ConfigDir == "" && installation.ConfigPath == "" {
 			installation.ConfigDir = a.bootstrap.home
 		}
-		return ensureGeoData(ctx, installation)
+		return a.ensureGeoData(ctx, installation)
 	})
 }
 
@@ -74,8 +74,8 @@ func ensureGeoData(ctx context.Context, installation platform.Installation) erro
 }
 
 // Profiles can change geodata-mode. Prepare both formats and GeoSite without
-// reading or modifying the active configuration. Each missing file gets its
-// own mirror ranking, so one failed download doesn't cancel the others.
+// reading or modifying the active configuration. Each file gets its own
+// mirror ranking so one failed download doesn't cancel the others.
 func ensureGeoFiles(ctx context.Context, client *http.Client, mirrors []string, dir string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -85,16 +85,24 @@ func ensureGeoFiles(ctx context.Context, client *http.Client, mirrors []string, 
 	var failures [len(names)]error
 	var downloads sync.WaitGroup
 	for i, name := range names {
-		exists, err := hasGeoFile(entries, name)
-		if err != nil {
-			failures[i] = i18n.Errorf("%s: %w", name, err)
-			continue
+		// Match Mihomo's case-insensitive lookup. Repair that same path so
+		// the core cannot keep loading a broken lower-case copy.
+		path := filepath.Join(dir, name)
+		for _, entry := range entries {
+			if !strings.EqualFold(entry.Name(), name) {
+				continue
+			}
+			if !entry.Type().IsRegular() {
+				failures[i] = i18n.Errorf("%s: %w", name, i18n.Errorf("已有数据库必须是普通文件"))
+			}
+			path = filepath.Join(dir, entry.Name())
+			break
 		}
-		if exists {
+		if failures[i] != nil {
 			continue
 		}
 		downloads.Go(func() {
-			if err := downloadGeoFile(ctx, client, mirrors, strings.ToLower(name), filepath.Join(dir, name)); err != nil {
+			if err := downloadGeoFile(ctx, client, mirrors, strings.ToLower(name), path); err != nil {
 				failures[i] = i18n.Errorf("%s: %w", name, err)
 			}
 		})
@@ -103,25 +111,15 @@ func ensureGeoFiles(ctx context.Context, client *http.Client, mirrors []string, 
 	return errors.Join(failures[:]...)
 }
 
-// Mihomo also recognizes lower-case filenames on Linux.
-func hasGeoFile(entries []os.DirEntry, name string) (bool, error) {
-	for _, entry := range entries {
-		if !strings.EqualFold(entry.Name(), name) {
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return false, err
-		}
-		if !info.Mode().IsRegular() || info.Size() == 0 {
-			return false, i18n.Errorf("已有数据库必须是非空普通文件")
-		}
-		return true, nil
-	}
-	return false, nil
-}
-
 func downloadGeoFile(ctx context.Context, client *http.Client, mirrors []string, asset, path string) error {
+	data, existing, err := readRegularFileNoFollow(path, geoFileLimit)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err == nil && validGeoData(asset, data) {
+		return nil
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	type probe struct {
@@ -156,7 +154,7 @@ func downloadGeoFile(ctx context.Context, client *http.Client, mirrors []string,
 			return err
 		}
 		attempt, stop := context.WithTimeout(ctx, 25*time.Second)
-		err := fetchGeoFile(attempt, client, result.url, asset, path)
+		err := fetchGeoFile(attempt, client, result.url, asset, path, existing)
 		stop()
 		if err == nil {
 			return nil
@@ -175,7 +173,7 @@ func downloadGeoFile(ctx context.Context, client *http.Client, mirrors []string,
 	return i18n.Errorf("镜像下载或校验失败: %w", errors.Join(failures...))
 }
 
-func fetchGeoFile(ctx context.Context, client *http.Client, url, asset, path string) error {
+func fetchGeoFile(ctx context.Context, client *http.Client, url, asset, path string, existing os.FileInfo) error {
 	var expected string
 	err := readGeoFile(ctx, client, url+".sha256sum", false, func(r io.Reader) error {
 		raw, err := io.ReadAll(io.LimitReader(r, 513))
@@ -193,18 +191,46 @@ func fetchGeoFile(ctx context.Context, client *http.Client, url, asset, path str
 		return err
 	}
 	return readGeoFile(ctx, client, url, false, func(r io.Reader) error {
-		return createManagedFile(path, 0o644, nil, func(w io.Writer) error {
-			hash := sha256.New()
-			n, err := io.Copy(io.MultiWriter(w, hash), io.LimitReader(r, geoFileLimit+1))
+		write := func(w io.Writer) error {
+			n, err := io.Copy(w, io.LimitReader(r, geoFileLimit+1))
 			if err != nil {
 				return err
 			}
-			if n < geoSampleBytes || n > geoFileLimit || !strings.EqualFold(fmt.Sprintf("%x", hash.Sum(nil)), expected) {
-				return errors.New("invalid geodata size or SHA-256")
+			if n < geoSampleBytes || n > geoFileLimit {
+				return errors.New("invalid geodata size")
 			}
 			return nil
+		}
+		return stageManagedFile(path, 0o644, write, func(staged string, info os.FileInfo) error {
+			data, _, err := readRegularFileNoFollow(staged, geoFileLimit)
+			if err != nil {
+				return err
+			}
+			if !strings.EqualFold(fmt.Sprintf("%x", sha256.Sum256(data)), expected) || !validGeoData(asset, data) {
+				return errors.New("invalid geodata format or SHA-256")
+			}
+			if existing == nil {
+				return linkManagedFile(staged, path, info, nil)
+			}
+			return replaceInvalidGeoFile(staged, path, existing)
 		})
 	})
+}
+
+// Another updater may have repaired the file during the network requests.
+// Only replace the unchanged regular file that failed our local validation.
+func replaceInvalidGeoFile(staged, path string, existing os.FileInfo) error {
+	current, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(existing, current) || current.Size() != existing.Size() || !current.ModTime().Equal(existing.ModTime()) {
+		return fmt.Errorf("geodata changed during download: %w", os.ErrExist)
+	}
+	if err := os.Rename(staged, path); err != nil {
+		return err
+	}
+	return syncParentDirectory(path)
 }
 
 func readGeoFile(ctx context.Context, client *http.Client, url string, sample bool, read func(io.Reader) error) error {

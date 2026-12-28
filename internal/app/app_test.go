@@ -239,6 +239,7 @@ func TestInitializeImportsAndAppliesWithoutStartingService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	writeCachedGeoData(t, configDir)
 	if err := application.Initialize(context.Background(), domain.InitOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -347,6 +348,7 @@ func TestSystemConfigSnapshotSurvivesRemoteSwitchAndBulkUpdates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	writeCachedGeoData(t, configDir)
 	if err := application.Initialize(context.Background(), domain.InitOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -1322,6 +1324,7 @@ func TestSyncPublicStateIsIdempotentAndDoesNotTouchRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	writeCachedGeoData(t, configDir)
 	if err := application.Initialize(context.Background(), domain.InitOptions{}); err != nil {
 		t.Fatal(err)
 	}

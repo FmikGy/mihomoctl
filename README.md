@@ -25,7 +25,7 @@ sudo apt install ./mihomoctl_*.deb
 sudo dnf install ./mihomoctl_*.rpm
 ```
 
-安装时会在目标机上同时准备 `Country.mmdb`、`GeoIP.dat` 和 `GeoSite.dat`。每个缺失文件独立对四个镜像测速，优先使用最快的可用镜像，下载后校验 SHA-256。下载失败不影响软件包安装，联网后可运行 `mihomoctl config fetch-geoip` 补齐缺失文件。tar.gz 安装和源码构建见[详细使用指南](GUIDE.md#安装)。
+安装和初始化时都会检查目标机上的 `Country.mmdb`、`GeoIP.dat` 和 `GeoSite.dat`。每个缺失或损坏的文件都会单独对四个镜像测速，优先从最快的可用镜像下载。新文件通过 SHA-256 和格式校验后才会替换旧文件。下载失败不影响软件包安装，联网后可运行 `mihomoctl config fetch-geoip` 重试。tar.gz 安装和源码构建见[详细使用指南](GUIDE.md#安装)。
 
 ## 快速开始
 

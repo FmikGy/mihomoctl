@@ -100,14 +100,12 @@ func (a *App) bootstrapInstallation(ctx context.Context, options domain.InitOpti
 		return rollback.fail(ctx, i18n.Errorf("新建的 Mihomo 服务与 systemd 加载的配置不一致"))
 	}
 
-	geoErr := ensureGeoData(ctx, installation)
-	if err := a.initializeInstallation(ctx, options, nil, installation, true); err != nil {
+	err = a.initializeInstallation(ctx, options, nil, installation, true)
+	// An offline warning is returned after the service and state are committed.
+	if _, warning := err.(*OperationWarning); err != nil && !warning {
 		return rollback.fail(ctx, err)
 	}
-	if geoErr != nil {
-		return operationWarningf("地理数据库未能全部就绪，请运行 mihomoctl config fetch-geoip 重试: %v", geoErr)
-	}
-	return nil
+	return err
 }
 
 func installBundledCore(paths bootstrapPaths, rollback *rollbackStack) error {
@@ -147,9 +145,9 @@ func installBundledCore(paths bootstrapPaths, rollback *rollbackStack) error {
 	})
 }
 
-// Publish a fully written file without replacing an existing file or symlink.
-// Rollback is optional for reusable downloads such as geodata.
-func createManagedFile(path string, mode os.FileMode, rollback *rollbackStack, write func(io.Writer) error) error {
+// Keep the temporary file on the target filesystem until publication. The
+// caller decides whether this is a new file or a repair of a known bad file.
+func stageManagedFile(path string, mode os.FileMode, write func(io.Writer) error, publish func(string, os.FileInfo) error) error {
 	dir := filepath.Dir(path)
 	if os.Geteuid() == 0 {
 		if err := platform.EnsureRootManagedDirectory(dir); err != nil {
@@ -186,6 +184,17 @@ func createManagedFile(path string, mode os.FileMode, rollback *rollbackStack, w
 		return err
 	}
 	temp = nil
+	return publish(staged, info)
+}
+
+// Never replace an existing core or unit. Roll back only the inode we created.
+func createManagedFile(path string, mode os.FileMode, rollback *rollbackStack, write func(io.Writer) error) error {
+	return stageManagedFile(path, mode, write, func(staged string, info os.FileInfo) error {
+		return linkManagedFile(staged, path, info, rollback)
+	})
+}
+
+func linkManagedFile(staged, path string, info os.FileInfo, rollback *rollbackStack) error {
 	if err := os.Link(staged, path); err != nil {
 		return err
 	}
