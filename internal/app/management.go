@@ -45,11 +45,11 @@ func (a *App) Initialize(ctx context.Context, options domain.InitOptions) error 
 		return a.runElevated(ctx, args, "")
 	}
 	return a.withMutation(ctx, func() error {
-		return a.initializeRoot(ctx, options)
+		return a.initializeRoot(ctx, options, platform.NewDiscoverer(a.runner))
 	})
 }
 
-func (a *App) initializeRoot(ctx context.Context, options domain.InitOptions) error {
+func (a *App) initializeRoot(ctx context.Context, options domain.InitOptions, discoverer *platform.Discoverer) error {
 	a.mu.RLock()
 	loadErr := a.stateLoadErr
 	var existing *persistedState
@@ -64,14 +64,20 @@ func (a *App) initializeRoot(ctx context.Context, options domain.InitOptions) er
 	if existing != nil && !options.Force {
 		return i18n.Errorf("mihomoctl 已初始化；如需修复请使用 doctor --fix")
 	}
-	discoverer := platform.NewDiscoverer(a.runner)
 	if options.Service != "" {
 		discoverer.UnitCandidates = []string{normalizeUnit(options.Service, ".service")}
 	}
 	installation, err := discoverer.Discover(ctx)
-	if err != nil {
+	if err == nil {
+		return a.initializeInstallation(ctx, options, existing, installation, false)
+	}
+	if !errors.Is(err, platform.ErrUnitNotFound) || options.Service != "" || options.ConfigPath != "" || existing != nil || loadErr != nil {
 		return &UnavailableError{Message: "检测 Mihomo 安装失败", Cause: err}
 	}
+	return a.bootstrapInstallation(ctx, options, discoverer, installation.BinaryPath)
+}
+
+func (a *App) initializeInstallation(ctx context.Context, options domain.InitOptions, existing *persistedState, installation platform.Installation, fresh bool) error {
 	if options.ConfigPath != "" {
 		configPath, pathErr := filepath.Abs(options.ConfigPath)
 		if pathErr != nil {
@@ -94,7 +100,9 @@ func (a *App) initializeRoot(ctx context.Context, options domain.InitOptions) er
 		controller = "127.0.0.1:9090"
 	}
 	raw, err := platform.ReadManagedConfig(installation.ConfigPath, platform.MaxManagedConfigBytes)
-	if err != nil {
+	if fresh && errors.Is(err, os.ErrNotExist) {
+		raw = []byte(initialConfig)
+	} else if err != nil {
 		return i18n.Errorf("读取现有 Mihomo 配置失败: %w", err)
 	}
 	settings := inferSettings(raw)

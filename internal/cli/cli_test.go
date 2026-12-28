@@ -74,6 +74,7 @@ type fakeBackend struct {
 
 	initOptions     domain.InitOptions
 	initCalls       int
+	geoIPCalls      int
 	updateOptions   domain.ProfileUpdateOptions
 	serviceActions  []string
 	mode            domain.Mode
@@ -187,6 +188,11 @@ func (f *fakeBackend) CloseAllConnections(context.Context) error {
 func (f *fakeBackend) Initialize(_ context.Context, options domain.InitOptions) error {
 	f.initCalls++
 	f.initOptions = options
+	return f.err
+}
+
+func (f *fakeBackend) FetchGeoIP(context.Context) error {
+	f.geoIPCalls++
 	return f.err
 }
 
@@ -349,6 +355,20 @@ func TestDoctorLocalizesOnlyStructuredMessages(t *testing.T) {
 }
 
 func TestCommandRoutingAndFlags(t *testing.T) {
+	t.Run("fetch GeoIP", func(t *testing.T) {
+		backend := &fakeBackend{}
+		stdout, _, err := runCommand(t, backend, "config", "fetch-geoip", "--output", "json")
+		if err != nil || backend.geoIPCalls != 1 || !strings.Contains(stdout, `"available":true`) {
+			t.Fatalf("fetch-geoip: calls=%d output=%q error=%v", backend.geoIPCalls, stdout, err)
+		}
+	})
+	t.Run("init reports an offline warning as success", func(t *testing.T) {
+		backend := &fakeBackend{err: &appbackend.OperationWarning{Message: "GeoIP offline"}}
+		stdout, _, err := runCommand(t, backend, "init", "--output", "json")
+		if err != nil || !strings.Contains(stdout, `"initialized":true`) || !strings.Contains(stdout, `"warning":"GeoIP offline"`) {
+			t.Fatalf("init: output=%q error=%v", stdout, err)
+		}
+	})
 	t.Run("init", func(t *testing.T) {
 		backend := &fakeBackend{}
 		_, _, err := runCommand(t, backend, "init", "--service", "mihomo.service", "--config", "/etc/mihomo/config.yaml", "--controller", "127.0.0.1:9191", "--force")

@@ -76,6 +76,9 @@ exit 0
 				t.Fatal(err)
 			}
 			gotSync := strings.Contains(string(logged), "config sync-public-state")
+			if strings.Contains(string(logged), "config fetch-geoip") != test.wantSync {
+				t.Fatalf("unexpected GeoIP invocation, log=%q", logged)
+			}
 			if gotSync != test.wantSync {
 				t.Fatalf("sync invocation = %v, log=%q", gotSync, logged)
 			}

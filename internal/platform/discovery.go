@@ -2,6 +2,7 @@ package platform
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,6 +10,10 @@ import (
 	"strconv"
 	"strings"
 )
+
+// ErrUnitNotFound requires an explicit negative answer from systemd. A failed
+// query, a masked unit or an invalid ExecStart must never trigger installation.
+var ErrUnitNotFound = errors.New("mihomo systemd service was not found")
 
 // Installation describes the local Mihomo service without modifying it.
 type Installation struct {
@@ -59,29 +64,36 @@ func (d *Discoverer) Discover(ctx context.Context) (Installation, error) {
 
 	installation, unitErr := d.discoverUnit(ctx)
 	installation.BinaryPath = d.findBinary(installation)
-	if installation.BinaryPath == "" {
-		return installation, fmt.Errorf("mihomo executable was not found")
-	}
 	if unitErr != nil {
 		return installation, unitErr
+	}
+	if installation.BinaryPath == "" {
+		return installation, fmt.Errorf("mihomo executable was not found")
 	}
 	return installation, nil
 }
 
 func (d *Discoverer) discoverUnit(ctx context.Context) (Installation, error) {
+	var queryErr error
 	for _, unit := range d.UnitCandidates {
 		if !unitNamePattern.MatchString(unit) {
+			queryErr = fmt.Errorf("invalid systemd unit %q", unit)
 			continue
 		}
 		result, err := d.Runner.Run(ctx, "systemctl", "show", "--no-pager",
 			"--property=LoadState", "--property=FragmentPath", "--property=ExecStart",
 			"--property=WorkingDirectory", "--property=User", "--property=Group",
 			"--property=DynamicUser", "--", unit)
-		if err != nil {
+		properties := parseProperties(string(result.Stdout))
+		if properties["LoadState"] == "not-found" && properties["FragmentPath"] == "" && (err == nil || result.ExitCode == 4) {
 			continue
 		}
-		properties := parseProperties(string(result.Stdout))
-		if properties["LoadState"] == "" || properties["LoadState"] == "not-found" {
+		if err != nil {
+			queryErr = fmt.Errorf("query %s: %w", unit, err)
+			continue
+		}
+		if properties["LoadState"] != "loaded" {
+			queryErr = fmt.Errorf("systemd unit %s has load state %q", unit, properties["LoadState"])
 			continue
 		}
 
@@ -102,7 +114,10 @@ func (d *Discoverer) discoverUnit(ctx context.Context) (Installation, error) {
 			DynamicUser:  strings.EqualFold(properties["DynamicUser"], "yes"),
 		}, nil
 	}
-	return Installation{}, fmt.Errorf("mihomo systemd service was not found")
+	if queryErr != nil {
+		return Installation{}, queryErr
+	}
+	return Installation{}, ErrUnitNotFound
 }
 
 func (d *Discoverer) findBinary(installation Installation) string {

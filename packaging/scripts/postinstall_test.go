@@ -36,7 +36,7 @@ func TestPostinstallReloadsSystemdAndBestEffortSyncsPublicState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, call := range []string{"systemctl daemon-reload", "mihomoctl config sync-public-state"} {
+	for _, call := range []string{"systemctl daemon-reload", "mihomoctl config fetch-geoip", "mihomoctl config sync-public-state"} {
 		if !strings.Contains(string(content), call) {
 			t.Fatalf("postinstall missing %q call: %s", call, content)
 		}

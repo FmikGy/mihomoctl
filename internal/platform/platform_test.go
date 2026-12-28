@@ -267,6 +267,32 @@ func TestDiscovererFindsUnitBinaryAndConfig(t *testing.T) {
 	}
 }
 
+func TestDiscovererOnlyReportsExplicitlyMissingUnits(t *testing.T) {
+	for _, tc := range []struct {
+		loadState string
+		failed    bool
+		missing   bool
+	}{
+		{"not-found", false, true},
+		{"not-found", true, false},
+		{"masked", false, false},
+		{"loaded", false, false}, // Malformed ExecStart.
+		{"", true, false},
+	} {
+		runner := &recordingRunner{run: func(context.Context, string, ...string) (CommandResult, error) {
+			result := CommandResult{Stdout: []byte("LoadState=" + tc.loadState + "\n")}
+			if tc.failed {
+				return result, errors.New("query failed")
+			}
+			return result, nil
+		}}
+		_, err := NewDiscoverer(runner).Discover(t.Context())
+		if err == nil || errors.Is(err, ErrUnitNotFound) != tc.missing {
+			t.Errorf("LoadState=%q failed=%t: error %v, want missing=%t", tc.loadState, tc.failed, err, tc.missing)
+		}
+	}
+}
+
 func TestDiscovererResolvesRelativeConfigFromWorkingDirectory(t *testing.T) {
 	temp := t.TempDir()
 	binary := filepath.Join(temp, "mihomo")

@@ -7,7 +7,7 @@ COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || printf none)
 BUILD_DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w -X mihomoctl/internal/domain.Version=$(VERSION) -X mihomoctl/internal/domain.Commit=$(COMMIT) -X mihomoctl/internal/domain.Date=$(BUILD_DATE)
 
-.PHONY: all build test test-race check fmt install snapshot release clean
+.PHONY: all build test test-race check fmt install bundle snapshot release clean
 
 all: build
 
@@ -33,11 +33,14 @@ fmt:
 install:
 	GO_BIN=$(GO) ./scripts/install.sh
 
-snapshot:
+bundle:
+	bash scripts/prepare-mihomo.sh
+
+snapshot: bundle
 	goreleaser release --snapshot --clean
 
-release:
+release: bundle
 	goreleaser release --clean
 
 clean:
-	rm -rf -- dist
+	rm -rf -- dist packaging/bundle

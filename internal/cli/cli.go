@@ -92,6 +92,7 @@ type Backend interface {
 	tui.Backend
 
 	Initialize(context.Context, domain.InitOptions) error
+	FetchGeoIP(context.Context) error
 	UpdateProfiles(context.Context, domain.ProfileUpdateOptions) error
 	SetConfig(context.Context, string, string) error
 	SyncPublicState(context.Context) error
@@ -384,16 +385,20 @@ func (a *application) initCommand() *cobra.Command {
 	var options domain.InitOptions
 	cmd := &cobra.Command{
 		Use:   "init",
-		Short: "接管现有 Mihomo 配置",
+		Short: "安装随包内核或接管已有的 Mihomo 服务",
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := validateControllerAddress(options.Controller); err != nil {
 				return err
 			}
+			warning := ""
 			if err := a.backend.Initialize(cmd.Context(), options); err != nil {
-				return err
+				if !onlyWarnings(err) {
+					return err
+				}
+				warning = i18n.Error(a.language, err)
 			}
-			return a.writeResult(map[string]any{"initialized": true}, "初始化完成")
+			return a.writeWarningResult(map[string]any{"initialized": true}, "初始化完成", warning)
 		},
 	}
 	cmd.Flags().StringVar(&options.Service, "service", "", "systemd 服务名")
@@ -555,6 +560,17 @@ func (a *application) configCommand() *cobra.Command {
 				return err
 			}
 			return a.writeResult(map[string]any{"key": key, "value": value}, a.tr("%s 已更新", key))
+		},
+	})
+	cmd.AddCommand(&cobra.Command{
+		Use:   "fetch-geoip",
+		Short: "自动测速并下载缺失的 GeoIP 数据库",
+		Args:  noArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := a.backend.FetchGeoIP(cmd.Context()); err != nil {
+				return err
+			}
+			return a.writeResult(map[string]any{"available": true}, "GeoIP 数据库已就绪")
 		},
 	})
 	cmd.AddCommand(&cobra.Command{

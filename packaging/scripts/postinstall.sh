@@ -6,6 +6,7 @@ if command -v systemctl >/dev/null 2>&1; then
 fi
 
 if [ -x /usr/bin/mihomoctl ]; then
+	/usr/bin/mihomoctl config fetch-geoip || echo "GeoIP unavailable. Retry with 'mihomoctl config fetch-geoip'." >&2
 	/usr/bin/mihomoctl config sync-public-state >/dev/null 2>&1 || true
 fi
 

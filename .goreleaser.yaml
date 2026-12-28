@@ -35,7 +35,13 @@ archives:
       - LICENSE*
       - README*
       - GUIDE.md
+      - scripts/install.sh
       - packaging/systemd/*
+      - src: packaging/bundle/LICENSE.mihomo
+        strip_parent: true
+      - src: packaging/bundle/{{ .Arch }}/mihomo.*
+        dst: bundle
+        strip_parent: true
 
 nfpms:
   - id: linux-packages
@@ -45,12 +51,24 @@ nfpms:
     vendor: mihomoctl contributors
     maintainer: mihomoctl contributors
     description: A concise Linux command-line and TUI controller for Mihomo
-    license: MIT
+    license: MIT AND GPL-3.0-only
     bindir: /usr/bin
     formats:
       - deb
       - rpm
     contents:
+      - src: packaging/bundle/{{ .Arch }}/mihomo.gz
+        dst: /usr/lib/mihomoctl/mihomo.gz
+        file_info:
+          mode: 0644
+      - src: packaging/bundle/{{ .Arch }}/mihomo.json
+        dst: /usr/lib/mihomoctl/mihomo.json
+        file_info:
+          mode: 0644
+      - src: packaging/bundle/LICENSE.mihomo
+        dst: /usr/share/doc/mihomoctl/LICENSE.mihomo
+        file_info:
+          mode: 0644
       - src: packaging/systemd/mihomoctl-update.service
         dst: /usr/lib/systemd/system/mihomoctl-update.service
         file_info:
@@ -100,4 +118,5 @@ changelog:
   disable: true
 
 release:
+  header: '{{ mustReadFile "packaging/bundle/release.md" }}'
   draft: false

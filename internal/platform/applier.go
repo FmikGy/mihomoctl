@@ -96,7 +96,7 @@ func (a *ConfigApplier) Apply(ctx context.Context, config []byte) (ApplyResult, 
 
 	configDir := filepath.Dir(a.Paths.ConfigPath)
 	if os.Geteuid() == 0 {
-		if err := validateRootManagedExecutable(a.Paths.MihomoBinary); err != nil {
+		if err := ValidateRootManagedExecutable(a.Paths.MihomoBinary); err != nil {
 			return ApplyResult{}, fmt.Errorf("unsafe mihomo binary: %w", err)
 		}
 		if err := ensureRootManagedDirectory(configDir); err != nil {
@@ -385,7 +385,9 @@ func validateRootDirectoryFD(fd int, name string, allowSticky bool) error {
 	return nil
 }
 
-func validateRootManagedExecutable(path string) error {
+// ValidateRootManagedExecutable checks the file and its entire directory chain
+// before it can be used for privileged validation or a systemd service.
+func ValidateRootManagedExecutable(path string) error {
 	parentFD, err := openRootManagedDirectory(filepath.Dir(path), false)
 	if err != nil {
 		return err

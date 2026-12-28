@@ -11,21 +11,7 @@
 
 ## 安装
 
-### 1. 先安装 Mihomo
-
-mihomoctl 不包含 Mihomo 内核。请先在使用 systemd 的 Linux 上安装并配置 Mihomo，准备好 `mihomo.service` 服务。
-
-- Mihomo 官方仓库：[MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo/tree/Meta)
-- Mihomo 内核下载：[Releases](https://github.com/MetaCubeX/mihomo/releases/latest)
-
-确认内核与服务可用：
-
-```bash
-mihomo -v
-systemctl status mihomo.service
-```
-
-### 2. 安装 mihomoctl
+使用 systemd 的 Linux 可以直接安装发布包。GitHub Actions 在发布时获取 [Mihomo 最新稳定版](https://github.com/MetaCubeX/mihomo/releases/latest)，将对应架构的内核放进 deb、rpm 和 tar.gz。目标机无需另行下载内核。
 
 从 [mihomoctl Releases](https://github.com/FmikGy/mihomoctl/releases/latest) 下载对应系统和架构的安装包：x86_64 选择 `amd64`，aarch64 选择 `arm64`。
 
@@ -39,18 +25,19 @@ sudo apt install ./mihomoctl_*.deb
 sudo dnf install ./mihomoctl_*.rpm
 ```
 
-tar.gz 安装和源码构建见[详细使用指南](GUIDE.md#安装)。
+安装时会在本机对四个镜像并发测速，下载并校验缺失的 GeoIP 数据库。下载失败不影响软件包安装，联网后可运行 `mihomoctl config fetch-geoip` 重试。tar.gz 安装和源码构建见[详细使用指南](GUIDE.md#安装)。
 
 ## 快速开始
 
-首次使用先初始化，再启动终端界面：
+新机器上以普通用户执行以下命令。第二步会立即启动服务并设置开机启动，可按需跳过。
 
 ```bash
 mihomoctl init
+mihomoctl service enable --now
 mihomoctl
 ```
 
-初始化会备份并接管现有 Mihomo 配置；服务运行时会重启并检查配置，失败自动回滚。日常以普通用户运行，管理操作会按需调用 `sudo`。
+首次 `init` 在没有 `mihomo.service` 时安装随包内核并创建服务。默认配置只在本机提供直连，请在“配置”页添加并启用订阅。已有服务会沿用原内核和服务文件，接管配置前会先备份。运行中的服务会重启并接受检查，失败自动回滚。管理操作会按需调用 `sudo`。
 
 `Tab` 切换页面，`?` 查看帮助，`q` 退出。
 
@@ -65,4 +52,4 @@ mihomoctl
 
 ## 许可证
 
-[MIT](LICENSE)
+mihomoctl 使用 [MIT](LICENSE) 许可证。随包分发的独立 Mihomo 内核使用 [GPLv3](https://github.com/MetaCubeX/mihomo/blob/Meta/LICENSE) 许可证，版本与源码链接见随包的 `mihomo.json`。

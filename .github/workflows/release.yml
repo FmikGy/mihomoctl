@@ -56,6 +56,11 @@ jobs:
       - name: Quality checks
         run: make check
 
+      - name: Fetch and verify stable Mihomo for both Linux architectures
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/prepare-mihomo.sh
+
       - name: Create release tag
         if: github.event_name == 'workflow_dispatch' && steps.version.outputs.tag_exists == 'false'
         env:

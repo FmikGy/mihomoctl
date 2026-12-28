@@ -142,6 +142,7 @@ func (e *OperationWarning) Localized(language i18n.Language) string {
 
 type App struct {
 	paths               Paths
+	bootstrap           bootstrapPaths
 	runner              platform.CommandRunner
 	privilegeExecutor   PrivilegeExecutor
 	euid                func() int
@@ -197,6 +198,7 @@ func WithSudoPathResolver(resolver func() (string, error)) Option {
 func New(options ...Option) (*App, error) {
 	a := &App{
 		paths:                 DefaultPaths(),
+		bootstrap:             defaultBootstrapPaths(),
 		runner:                platform.ExecRunner{},
 		privilegeExecutor:     OSPrivilegeExecutor{},
 		euid:                  os.Geteuid,

@@ -24,30 +24,13 @@
 
 ## 系统要求
 
-- 使用 systemd 的 Linux，系统已安装并配置 Mihomo `1.19.x` 或更新版本。
-- 已有可探测的 Mihomo service，默认名称为 `mihomo.service`。
+- 使用 systemd 的 Linux。发布包包含构建时的稳定版 Mihomo。已有安装建议使用 Mihomo `1.19.x` 或更新版本。
 - 发布包支持 Linux `amd64` 和 `arm64`，二进制不依赖 CGO。
 - TUI 终端至少为 `60x16`；不要求 Nerd Font。
 - 普通用户需要具备相应的 sudo 权限，才能执行初始化、配置变更和服务管理。
 - 从源码构建需要 Go 1.27。
 
 ## 安装
-
-### 1. 先安装 Mihomo
-
-`mihomoctl` 是 Mihomo 的管理前端，不包含 Mihomo 内核，也不会安装或升级内核。安装 `mihomoctl` 前，请先安装 Mihomo，并将其配置为可由 systemd 管理的服务（默认服务名为 `mihomo.service`）。
-
-- Mihomo 仓库：[MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo/tree/Meta)
-- Mihomo 预编译版本：[Releases](https://github.com/MetaCubeX/mihomo/releases/latest)
-
-安装完成后先确认命令和服务可用：
-
-```bash
-mihomo -v
-systemctl status mihomo.service
-```
-
-### 2. 安装 mihomoctl
 
 [mihomoctl 发布页](https://github.com/FmikGy/mihomoctl/releases/latest)提供 tar.gz、deb、rpm、SHA256 校验文件和 SBOM。请选择对应系统和架构的安装包：x86_64 使用 `amd64`，aarch64 使用 `arm64`。安装软件包不会自动启用或启动订阅更新 timer。
 
@@ -69,30 +52,41 @@ tar.gz（建议在空目录中解压）：
 
 ```bash
 tar -xzf mihomoctl_*_linux_*.tar.gz
-sudo install -d -m 0755 /usr/bin /usr/lib/systemd/system /usr/share/doc/mihomoctl
-sudo install -m 0755 mihomoctl /usr/bin/mihomoctl
-sudo install -m 0644 packaging/systemd/mihomoctl-update.{service,timer} /usr/lib/systemd/system/
-sudo install -m 0644 README.md GUIDE.md LICENSE /usr/share/doc/mihomoctl/
-sudo systemctl daemon-reload
+bash scripts/install.sh
 ```
 
-上述 tar.gz 安装路径与附带的 systemd unit 中的 `/usr/bin/mihomoctl` 一致。需要自定义安装前缀时，参阅[源码构建与开发](#源码构建与开发)。安装后可用 `mihomoctl version` 检查版本；随包安装的文档位于 `/usr/share/doc/mihomoctl`。
+tar.gz 内的脚本直接安装预编译文件，无需 Go。三种方式都把控制程序安装到 `/usr/bin/mihomoctl`，内核压缩包和版本清单保存在 `/usr/lib/mihomoctl/`。可用 `mihomoctl version` 查看前端版本，用 `cat /usr/lib/mihomoctl/mihomo.json` 查看打包的内核版本、架构、SHA-256 和源码链接。
+
+### GeoIP 自动下载
+
+安装脚本在目标机上调用 `mihomoctl config fetch-geoip`。它从 [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) 的 GitHub Releases、GitHub Raw、jsDelivr 和 Fastly jsDelivr 并发读取 64 KiB 样本，按耗时从短到长尝试下载。每次探测限时 5 秒，下载流程总时限为 1 分钟。文件通过同一来源的 `.sha256sum` 校验后才会写入正式路径。下载或校验失败会自动换源。
+
+- 新机器使用 `/etc/mihomo/GeoIP.dat`，与本项目生成的订阅配置一致。
+- 已有安装优先使用记录或探测到的 Mihomo 数据目录。已有配置未启用 `geodata-mode` 时下载 `Country.mmdb`，也识别已存在的 `geoip.db` 或 `geoip.metadb`。
+- 已有的非空数据库会保留。首次创建服务时会再次检查数据库。离线安装可以继续，恢复网络后用下面的命令补齐缺失文件。需要 GeoSite 或 ASN 的配置仍由 Mihomo 按需处理。
+
+```bash
+mihomoctl config fetch-geoip
+```
 
 ## 首次初始化
 
-先确认 Mihomo 可以由 systemd 管理：
-
-```bash
-mihomo -v
-systemctl status mihomo.service
-mihomoctl doctor
-```
-
-然后接管现有配置：
+以日常使用的普通用户运行以下命令。
 
 ```bash
 mihomoctl init
 ```
+
+当 systemd 明确报告缺少 `mihomo.service` 时，首次初始化会校验随包内核的架构和 SHA-256，将它解压到 `/usr/local/bin/mihomo`，创建 `/etc/systemd/system/mihomo.service` 并重新加载 systemd。已有的标准路径内核会直接复用。若 `/etc/mihomo/config.yaml` 不存在，会生成只允许本机访问、默认直连的配置。初始化失败会撤回本次新增的内核和服务文件。
+
+新服务默认停止。可先[添加并激活订阅](#配置与订阅)，再按需启动服务并设置开机启动。
+
+```bash
+mihomoctl service enable --now
+mihomoctl doctor
+```
+
+已有 `mihomo.service` 时不会替换内核或服务文件。指定 `--service` 或 `--config` 时只接管现有安装。查询 systemd 失败或服务被屏蔽时，请先解决服务问题再重试。
 
 `init` 会按需调用 `sudo`，探测 Mihomo 二进制、service 和 `ExecStart` 中的 `-d`/`-f` 路径，将现有配置导入为不可变的“系统原配置”恢复快照，并默认创建仅监听 `127.0.0.1:9090` 的带密钥控制器。该快照不会被 `profile update --all` 或定时更新覆盖。应用配置前会先校验；运行中的 Mihomo 会被重启并接受健康检查，失败时恢复备份。配置备份默认保留最近 20 份。
 
@@ -314,7 +308,7 @@ mihomoctl profile use "系统原配置"
 
 使用相同安装方式和路径安装新版即可覆盖升级，无需先卸载。deb/rpm 使用[安装](#安装)中的对应命令，tar.gz 或源码安装重新执行原安装步骤。更换安装路径时需检查 `command -v mihomoctl`，避免仍启动另一个目录中的旧版本。
 
-升级保留配置、订阅和备份；升级后运行 `mihomoctl version` 确认版本。软件包和源码安装会尽力从当前活动配置同步 `public.json` 中的设置快照，因此 Mihomo 停止时 TUI 仍可显示最近一次成功应用的值。旧版快照在同步完成前会显示“未知”；后续成功修改、切换或更新配置时也会自动补齐。
+升级发布包会更新 `/usr/lib/mihomoctl/` 下的备用内核，保留已安装的 Mihomo 可执行文件、配置、订阅和备份。升级后运行 `mihomoctl version` 确认版本。软件包和源码安装会尽力从当前活动配置同步 `public.json` 中的设置快照，因此 Mihomo 停止时 TUI 仍可显示最近一次成功应用的值。旧版快照在同步完成前会显示“未知”；后续成功修改、切换或更新配置时也会自动补齐。
 
 ### 安全卸载
 
@@ -334,14 +328,16 @@ sudo systemctl stop mihomoctl-update.service
 sudo rm -f /usr/bin/mihomoctl
 sudo rm -f /usr/lib/systemd/system/mihomoctl-update.service
 sudo rm -f /usr/lib/systemd/system/mihomoctl-update.timer
-sudo rm -f /usr/share/doc/mihomoctl/LICENSE
+sudo rm -f /usr/share/doc/mihomoctl/LICENSE /usr/share/doc/mihomoctl/LICENSE.mihomo
+sudo rm -f /usr/lib/mihomoctl/mihomo.gz /usr/lib/mihomoctl/mihomo.json
+sudo rmdir /usr/lib/mihomoctl 2>/dev/null || true
 sudo rm -f /usr/share/doc/mihomoctl/README.md
 sudo rm -f /usr/share/doc/mihomoctl/GUIDE.md
 sudo rmdir /usr/share/doc/mihomoctl 2>/dev/null || true
 sudo systemctl daemon-reload
 ```
 
-使用 `--prefix /usr/local` 安装时，将上述 `/usr` 替换为 `/usr/local`。卸载默认保留 `/etc/mihomoctl`、`/var/lib/mihomoctl`、用户 client 文件和 Mihomo 配置；确认 Mihomo 已能独立运行且备份不再需要后，再手动清理这些数据。删除数据不可恢复。
+卸载 mihomoctl 会保留独立运行的 Mihomo 内核、`mihomo.service` 和 GeoIP 数据库。使用 `--prefix /usr/local` 安装源码时，将上述 `/usr` 替换为 `/usr/local`。卸载默认保留 `/etc/mihomoctl`、`/var/lib/mihomoctl`、用户 client 文件和 Mihomo 配置；确认 Mihomo 已能独立运行且备份不再需要后，再手动清理这些数据。删除数据不可恢复。
 
 ## 源码构建与开发
 
@@ -359,7 +355,7 @@ make build
 ./scripts/install.sh
 ```
 
-脚本先以当前用户构建，再只对安装步骤使用 `sudo`。可使用 `--prefix /usr/local`，或使用 `--no-units` 跳过 systemd unit 安装。程序、文档和所需状态目录仍会安装；`DESTDIR` 可供打包和无副作用的安装测试使用。
+直接从源码构建只生成控制程序，需要已有的 Mihomo 内核。脚本先以当前用户构建，再只对安装步骤使用 `sudo`。可使用 `--prefix /usr/local`，或使用 `--no-units` 跳过 systemd unit 安装。程序、文档和所需状态目录仍会安装；`DESTDIR` 可供打包和无副作用的安装测试使用。
 
 开发检查与本地发行快照：
 
@@ -369,8 +365,17 @@ make test-race
 make snapshot
 ```
 
-`make snapshot` 需要 GoReleaser v2.10 或更新版本及 Syft，产物写入 `dist/`。
+### 发布带内核的安装包
+
+在 GitHub 的 **Actions → Release → Run workflow** 中输入新的 `v主版本.次版本.补丁版本`，也可以推送对应的版本标签。常规 CI 只做测试和前端构建。Release 工作流调用 `scripts/prepare-mihomo.sh`，一次查询 [Mihomo 最新稳定版](https://github.com/MetaCubeX/mihomo/releases/latest)，为 Linux amd64 选择 v1 或 compatible 版本，为 arm64 选择标准版本。脚本校验 GitHub 发布资产提供的 SHA-256 和 gzip 完整性，缺少资产或校验失败会停止打包。
+
+`make snapshot` 同样会准备两个架构的内核，需要 Bash、curl、jq、sha256sum、gzip、GoReleaser v2 和 Syft。产物写入 `dist/`。本地可单独运行下列集成测试，它在临时目录中使用真实 GeoIP 下载和本机架构的内核校验配置，模拟 systemd 操作。
+
+```bash
+make bundle
+MIHOMO_BUNDLE_INTEGRATION=1 go test -count=1 ./internal/app -run '^TestBundledMihomoIntegration$'
+```
 
 ## 许可证
 
-[MIT](LICENSE)
+mihomoctl 使用 [MIT](LICENSE) 许可证。Mihomo 内核按 GPLv3 单独分发，许可证见 `LICENSE.mihomo`，版本对应的源码链接见 `mihomo.json` 和发布说明。

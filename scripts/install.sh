@@ -10,7 +10,7 @@ usage() {
 	cat <<'EOF'
 Usage: scripts/install.sh [options]
 
-Build and install mihomoctl from the current source tree.
+Install mihomoctl from a release archive or build it from the source tree.
 
 Options:
   --prefix PATH     Installation prefix (default: /usr)
@@ -74,15 +74,27 @@ cleanup() {
 }
 trap cleanup EXIT
 
-version="$(git -C "$repo_dir" describe --tags --always --dirty 2>/dev/null || printf 'dev')"
-commit="$(git -C "$repo_dir" rev-parse --short HEAD 2>/dev/null || printf 'none')"
-build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-ldflags="-s -w -X mihomoctl/internal/domain.Version=$version -X mihomoctl/internal/domain.Commit=$commit -X mihomoctl/internal/domain.Date=$build_date"
-
-(
-	cd "$repo_dir"
-	CGO_ENABLED=0 "$go_bin" build -trimpath -ldflags "$ldflags" -o "$build_dir/mihomoctl" ./cmd/mihomoctl
-)
+bundle=""
+if [[ -f "$repo_dir/go.mod" ]]; then
+	version="$(git -C "$repo_dir" describe --tags --always --dirty 2>/dev/null || printf 'dev')"
+	commit="$(git -C "$repo_dir" rev-parse --short HEAD 2>/dev/null || printf 'none')"
+	build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	ldflags="-s -w -X mihomoctl/internal/domain.Version=$version -X mihomoctl/internal/domain.Commit=$commit -X mihomoctl/internal/domain.Date=$build_date"
+	(
+		cd "$repo_dir"
+		CGO_ENABLED=0 "$go_bin" build -trimpath -ldflags "$ldflags" -o "$build_dir/mihomoctl" ./cmd/mihomoctl
+	)
+	binary="$build_dir/mihomoctl"
+else
+	# The archive contains only the selected architecture and needs no Go toolchain.
+	binary="$repo_dir/mihomoctl"
+	bundle="$repo_dir/bundle"
+	[[ "$prefix" == /usr ]] || { echo "release archives require --prefix /usr" >&2; exit 2; }
+	[[ -f "$binary" && -f "$bundle/mihomo.gz" && -f "$bundle/mihomo.json" && -f "$repo_dir/LICENSE.mihomo" ]] || {
+		echo "incomplete mihomoctl release archive" >&2
+		exit 1
+	}
+fi
 
 install_prefix=()
 if [[ -z "$destdir" && "$(id -u)" -ne 0 ]]; then
@@ -99,11 +111,16 @@ configdir="$destdir/etc/mihomoctl"
 statedir="$destdir/var/lib/mihomoctl"
 docdir="$destdir$prefix/share/doc/mihomoctl"
 "${install_prefix[@]}" install -d -m 0755 "$bindir"
-"${install_prefix[@]}" install -m 0755 "$build_dir/mihomoctl" "$bindir/mihomoctl"
+"${install_prefix[@]}" install -m 0755 "$binary" "$bindir/mihomoctl"
 "${install_prefix[@]}" install -d -m 0700 "$configdir"
 "${install_prefix[@]}" install -d -m 0755 "$statedir"
 "${install_prefix[@]}" install -d -m 0755 "$docdir"
 "${install_prefix[@]}" install -m 0644 "$repo_dir/LICENSE" "$repo_dir/README.md" "$repo_dir/GUIDE.md" "$docdir/"
+if [[ -n "$bundle" ]]; then
+	"${install_prefix[@]}" install -d -m 0755 "$destdir$prefix/lib/mihomoctl"
+	"${install_prefix[@]}" install -m 0644 "$bundle/mihomo.gz" "$bundle/mihomo.json" "$destdir$prefix/lib/mihomoctl/"
+	"${install_prefix[@]}" install -m 0644 "$repo_dir/LICENSE.mihomo" "$docdir/"
+fi
 
 if ((install_units)); then
 	sed "s|^ExecStart=.*|ExecStart=$prefix/bin/mihomoctl profile update --due --output json|" \
@@ -117,6 +134,7 @@ if ((install_units)); then
 fi
 
 if [[ -z "$destdir" ]]; then
+	"${install_prefix[@]}" "$bindir/mihomoctl" config fetch-geoip || echo "GeoIP unavailable. Retry with 'mihomoctl config fetch-geoip'." >&2
 	"${install_prefix[@]}" "$bindir/mihomoctl" config sync-public-state >/dev/null 2>&1 || true
 fi
 
